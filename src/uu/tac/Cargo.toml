@@ -23,6 +23,7 @@ fluent = { workspace = true }
 libc = { workspace = true }
 memchr = { workspace = true }
 regex-automata = { workspace = true }
+regex-syntax = "0.8"
 tempfile = { workspace = true }
 thiserror = { workspace = true }
 uucore = { workspace = true, features = ["buf-copy", "fs", "signals"] }
