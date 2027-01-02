@@ -26,6 +26,8 @@ pub enum TacError {
     /// A regular expression given by the user is invalid.
     #[error("{}", translate!("tac-error-invalid-regex", "error" => regex_error_message(.0)))]
     InvalidRegex(BuildError),
+    #[error("{}", translate!("tac-error-invalid-regex", "error" => .0))]
+    InvalidRegexSyntax(regex_syntax::Error),
     /// The separator given with `--regex` is empty.
     #[error("{}", translate!("tac-error-empty-separator"))]
     EmptySeparator,

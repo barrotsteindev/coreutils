@@ -4105,6 +4105,7 @@ dependencies = [
  "memchr",
  "memmap2",
  "regex-automata",
+ "regex-syntax",
  "tempfile",
  "thiserror 2.0.21",
  "uucore",

@@ -3,15 +3,16 @@
 // For the full copyright and license information, please view the LICENSE
 // file that was distributed with this source code.
 
-// spell-checker:ignore (ToDO) sbytes slen dlen memmem memmap Mmap mmap SIGBUS
+// spell-checker:ignore (ToDO) sbytes slen dlen memmem memrchr memmap Mmap mmap SIGBUS
 
 mod error;
 
 use clap::{Arg, ArgAction, Command};
-use memchr::memmem;
+use memchr::{memmem, memrchr, memrchr2, memrchr3};
 #[cfg(not(target_os = "wasi"))]
 use memmap2::Mmap;
 use regex_automata::{Anchored, Input, MatchKind, meta::Regex, util::syntax};
+use regex_syntax::hir::{Hir, literal::Extractor};
 use std::ffi::{OsStr, OsString};
 use std::io::{BufWriter, Read, Write, stdin, stdout};
 use std::{fs::File, path::Path};
@@ -102,6 +103,67 @@ pub fn uu_app() -> Command {
         )
 }
 
+struct SeparatorRegex {
+    regex: Regex,
+    start_bytes: Vec<u8>,
+}
+
+impl SeparatorRegex {
+    fn new(pattern: &str) -> UResult<Self> {
+        let hir = syntax::parse_with(pattern, &syntax::Config::new().multi_line(true).utf8(false))
+            .map_err(TacError::InvalidRegexSyntax)?;
+        let regex = Regex::builder()
+            .configure(
+                Regex::config()
+                    .match_kind(MatchKind::All)
+                    .utf8_empty(false)
+                    // Keep the previous regex::bytes::RegexBuilder default.
+                    .nfa_size_limit(Some(10 * 1024 * 1024)),
+            )
+            .build_from_hir(&hir)
+            .map_err(TacError::InvalidRegex)?;
+        Ok(Self {
+            regex,
+            start_bytes: Self::start_bytes(&hir),
+        })
+    }
+
+    fn start_bytes(hir: &Hir) -> Vec<u8> {
+        let prefixes = Extractor::new().extract(hir);
+        let Some(literals) = prefixes.literals() else {
+            return Vec::new();
+        };
+        let mut bytes = Vec::new();
+        for literal in literals {
+            // An empty prefix cannot exclude any candidate start.
+            let Some(&byte) = literal.as_bytes().first() else {
+                return Vec::new();
+            };
+            if !bytes.contains(&byte) {
+                if bytes.len() == 3 {
+                    return Vec::new();
+                }
+                bytes.push(byte);
+            }
+        }
+        bytes
+    }
+
+    fn candidate_starts<'a>(&'a self, data: &'a [u8]) -> impl Iterator<Item = usize> + 'a {
+        let mut end = data.len();
+        std::iter::from_fn(move || {
+            let i = match self.start_bytes.as_slice() {
+                [a] => memrchr(*a, &data[..end]),
+                [a, b] => memrchr2(*a, *b, &data[..end]),
+                [a, b, c] => memrchr3(*a, *b, *c, &data[..end]),
+                _ => end.checked_sub(1),
+            }?;
+            end = i;
+            Some(i)
+        })
+    }
+}
+
 /// Print lines of a buffer in reverse, with line separator given as a regex.
 ///
 /// `data` contains the bytes of the file.
@@ -118,10 +180,10 @@ pub fn uu_app() -> Command {
 ///
 /// If there is a problem writing to `stdout`, then this function
 /// returns [`std::io::Error`].
-fn buffer_tac_regex(data: &[u8], pattern: &Regex, before: bool) -> std::io::Result<()> {
+fn buffer_tac_regex(data: &[u8], pattern: &SeparatorRegex, before: bool) -> std::io::Result<()> {
     let out = stdout();
     let mut out = BufWriter::new(out.lock());
-    let mut cache = pattern.create_cache();
+    let mut cache = pattern.regex.create_cache();
 
     // The index of the line separator for the current line.
     //
@@ -147,13 +209,13 @@ fn buffer_tac_regex(data: &[u8], pattern: &Regex, before: bool) -> std::io::Resu
     // The `before` flag controls whether the line separator appears at
     // the end of the line (as in "abc\ndef\n") or at the beginning of
     // the line (as in "/abc/def").
-    for i in (0..data.len()).rev() {
+    for i in pattern.candidate_starts(data) {
         // Anchoring fixes the start; MatchKind::All lets the search retain the
         // longest match there while still seeing the bytes before the start.
         let input = Input::new(&data[..this_line_end])
             .range(i..)
             .anchored(Anchored::Yes);
-        if let Some(matched) = pattern.search_half_with(&mut cache, &input) {
+        if let Some(matched) = pattern.regex.search_half_with(&mut cache, &input) {
             // Record this index as the ending of the current line.
             this_line_end = i;
 
@@ -325,19 +387,9 @@ fn translate_regex_flavor(bytes: &[u8]) -> String {
 fn tac(filenames: &[OsString], before: bool, regex: bool, separator: &OsStr) -> UResult<()> {
     // Compile the regular expression pattern if it is provided.
     let maybe_pattern = if regex {
-        Some(
-            Regex::builder()
-                .configure(
-                    Regex::config()
-                        .match_kind(MatchKind::All)
-                        .utf8_empty(false)
-                        // Keep the previous regex::bytes::RegexBuilder default.
-                        .nfa_size_limit(Some(10 * 1024 * 1024)),
-                )
-                .syntax(syntax::Config::new().multi_line(true).utf8(false))
-                .build(&translate_regex_flavor(separator.as_encoded_bytes()))
-                .map_err(TacError::InvalidRegex)?,
-        )
+        Some(SeparatorRegex::new(&translate_regex_flavor(
+            separator.as_encoded_bytes(),
+        ))?)
     } else {
         None
     };

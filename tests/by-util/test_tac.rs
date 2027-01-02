@@ -523,6 +523,15 @@ fn test_regex_size_limit() {
 }
 
 #[test]
+fn test_regex_preserves_empty_alternative_without_prefix() {
+    new_ucmd!()
+        .args(&["-r", "-s", r"q\|qu\|"])
+        .pipe_in("qu@qu!")
+        .succeeds()
+        .stdout_only("!u@quq");
+}
+
+#[test]
 fn test_unescaped_middle_anchor() {
     new_ucmd!()
         .args(&["-r", "-s", r"1^2"])
